@@ -34,6 +34,7 @@ static bool _test_thread_api_start(struct WorkQueueThreadAPI *thread_api, void *
   }
   if (pthread_attr_setstacksize(&attr, 16384))
   {
+    pthread_attr_destroy(&attr);
     return(false);
   }
 
@@ -41,7 +42,11 @@ static bool _test_thread_api_start(struct WorkQueueThreadAPI *thread_api, void *
 
   struct WorkQueueThreadAPIContext *context = (struct WorkQueueThreadAPIContext *)thread_api->context;
 
-  return(!pthread_create(&context->work_thread, &attr, fn, args));
+  bool started = !pthread_create(&context->work_thread, &attr, fn, args);
+
+  pthread_attr_destroy(&attr);
+
+  return(started);
 }
 
 
@@ -60,13 +65,15 @@ static void _test_thread_api_stop(struct WorkQueueThreadAPI *thread_api)
 }
 
 
-void test_impl()
+void test_impl(void)
 {
   struct WorkQueueThreadAPI *thread_api = malloc(sizeof(struct WorkQueueThreadAPI));
 
+  assert_true(thread_api != NULL);
   thread_api->start   = _test_thread_api_start;
   thread_api->stop    = _test_thread_api_stop;
   thread_api->context = malloc(sizeof(struct WorkQueueThreadAPIContext));
+  assert_true(thread_api->context != NULL);
 
   struct WorkQueue *queue = workqueue_new_with_options(15, thread_api);
 
@@ -93,7 +100,7 @@ void test_impl()
 }
 
 
-int main()
+int main(void)
 {
   test_run(test_impl);
 }

@@ -1,13 +1,14 @@
 #include "threadlock.h"
 #include "workqueue.h"
 #include <pthread.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 struct WorkQueue
 {
   bool                       released;
   bool                       started;
-  bool                       draining;
+  size_t                     draining;
   bool                       busy;
   size_t                     size;
   size_t                     current_index;
@@ -36,6 +37,18 @@ struct WorkQueue *workqueue_new(void)
 
 struct WorkQueue *workqueue_new_with_options(size_t size, struct WorkQueueThreadAPI *thread_api)
 {
+  if (thread_api != NULL && (thread_api->start == NULL || thread_api->stop == NULL))
+  {
+    return(NULL);
+  }
+
+  size_t queue_size = size > 0 ? size : WORKQUEUE_DEFAULT_QUEUE_SIZE;
+
+  if (queue_size > SIZE_MAX / sizeof(void (*)(void *)) || queue_size > SIZE_MAX / sizeof(void *))
+  {
+    return(NULL);
+  }
+
   struct ThreadLockOptions lock_options = threadlock_new_default_options();
 
   lock_options.wait_timeout_in_milliseconds = 0;
@@ -47,11 +60,17 @@ struct WorkQueue *workqueue_new_with_options(size_t size, struct WorkQueueThread
 
   struct WorkQueue *queue = malloc(sizeof(struct WorkQueue));
 
+  if (queue == NULL)
+  {
+    threadlock_release(lock);
+    return(NULL);
+  }
+
   queue->released           = false;
   queue->started            = false;
-  queue->draining           = false;
+  queue->draining           = 0;
   queue->busy               = false;
-  queue->size               = size > 0 ? size : WORKQUEUE_DEFAULT_QUEUE_SIZE;
+  queue->size               = queue_size;
   queue->backlog_size       = 0;
   queue->current_index      = 0;
   queue->fn_queue           = malloc(sizeof(void (*)(void *)) * queue->size);
@@ -60,9 +79,26 @@ struct WorkQueue *workqueue_new_with_options(size_t size, struct WorkQueueThread
   queue->release_thread_api = thread_api == NULL;
   queue->lock               = lock;
 
+  if (queue->fn_queue == NULL || queue->args_queue == NULL)
+  {
+    free(queue->fn_queue);
+    free(queue->args_queue);
+    free(queue);
+    threadlock_release(lock);
+    return(NULL);
+  }
+
   if (queue->thread_api == NULL)
   {
     queue->thread_api = _workqueue_create_thread_api();
+    if (queue->thread_api == NULL)
+    {
+      free(queue->fn_queue);
+      free(queue->args_queue);
+      free(queue);
+      threadlock_release(lock);
+      return(NULL);
+    }
   }
 
   return(queue);
@@ -76,15 +112,16 @@ void workqueue_release(struct WorkQueue *queue)
     return;
   }
 
-  if (queue->started)
-  {
-    // mark as released so thread will stop processing
-    // the queue after finishing the current item
-    threadlock_lock(queue->lock);
-    queue->released = true;
-    threadlock_signal(queue->lock, false /* lock */);
-    threadlock_unlock(queue->lock);
+  // mark as released so thread will stop processing
+  // the queue after finishing the current item
+  threadlock_lock(queue->lock);
+  queue->released = true;
+  bool started = queue->started;
+  threadlock_signal(queue->lock, false /* lock */);
+  threadlock_unlock(queue->lock);
 
+  if (started)
+  {
     queue->thread_api->stop(queue->thread_api);
   }
 
@@ -133,19 +170,28 @@ bool workqueue_is_busy(struct WorkQueue *queue)
     return(false);
   }
 
-  // no lock to get current state without waiting
-  return(queue->busy);
+  threadlock_lock(queue->lock);
+  bool busy = queue->busy;
+  threadlock_unlock(queue->lock);
+
+  return(busy);
 }
 
 
 bool workqueue_push(struct WorkQueue *queue, void (*fn)(void *), void *args)
 {
-  if (queue == NULL || fn == NULL || queue->draining)
+  if (queue == NULL || fn == NULL)
   {
     return(false);
   }
 
   threadlock_lock(queue->lock);
+
+  if (queue->released || queue->draining || queue->backlog_size == queue->size)
+  {
+    threadlock_unlock(queue->lock);
+    return(false);
+  }
 
   if (!queue->started)
   {
@@ -157,12 +203,6 @@ bool workqueue_push(struct WorkQueue *queue, void (*fn)(void *), void *args)
     }
 
     queue->started = true;
-  }
-
-  if (queue->backlog_size == queue->size)
-  {
-    threadlock_unlock(queue->lock);
-    return(false);
   }
 
   size_t next_index = (queue->current_index + queue->backlog_size) % queue->size;
@@ -180,16 +220,39 @@ bool workqueue_push(struct WorkQueue *queue, void (*fn)(void *), void *args)
 
 void workqueue_drain(struct WorkQueue *queue)
 {
-  if (queue == NULL || !queue->started || !queue->backlog_size)
+  if (queue == NULL)
   {
     return;
   }
 
   threadlock_lock(queue->lock);
-  queue->draining = true;
-  threadlock_signal(queue->lock, false /* lock */);
-  threadlock_wait(queue->lock, false /* lock */);
-  queue->draining = false;
+
+  if (queue->started)
+  {
+    queue->draining++;
+
+    // wait also for a currently running function, not only for
+    // the backlog, and re-check after every wakeup as the same
+    // signal is shared with the work thread
+    while (!queue->released && (queue->backlog_size || queue->busy))
+    {
+      threadlock_wait(queue->lock, false /* lock */);
+
+      if (!queue->released && queue->backlog_size && !queue->busy)
+      {
+        // this wakeup may have been meant for the work thread
+        // while it is waiting for work, forward it
+        threadlock_signal(queue->lock, false /* lock */);
+      }
+    }
+
+    queue->draining--;
+
+    // wake up any other drain caller, or the work thread
+    // if this drain ended due to the queue being released
+    threadlock_signal(queue->lock, false /* lock */);
+  }
+
   threadlock_unlock(queue->lock);
 }
 
@@ -197,9 +260,20 @@ static struct WorkQueueThreadAPI *_workqueue_create_thread_api(void)
 {
   struct WorkQueueThreadAPI *thread_api = malloc(sizeof(struct WorkQueueThreadAPI));
 
+  if (thread_api == NULL)
+  {
+    return(NULL);
+  }
+
   thread_api->start   = _workqueue_thread_api_start;
   thread_api->stop    = _workqueue_thread_api_stop;
   thread_api->context = malloc(sizeof(struct WorkQueueThreadAPIContext));
+
+  if (thread_api->context == NULL)
+  {
+    free(thread_api);
+    return(NULL);
+  }
 
   return(thread_api);
 }
@@ -207,7 +281,7 @@ static struct WorkQueueThreadAPI *_workqueue_create_thread_api(void)
 
 static bool _workqueue_thread_api_start(struct WorkQueueThreadAPI *thread_api, void *(*fn)(void *), void *args)
 {
-  if (thread_api == NULL)
+  if (thread_api == NULL || thread_api->context == NULL || fn == NULL)
   {
     return(false);
   }
@@ -220,7 +294,7 @@ static bool _workqueue_thread_api_start(struct WorkQueueThreadAPI *thread_api, v
 
 static void _workqueue_thread_api_stop(struct WorkQueueThreadAPI *thread_api)
 {
-  if (thread_api == NULL)
+  if (thread_api == NULL || thread_api->context == NULL)
   {
     return;
   }
@@ -240,10 +314,10 @@ static void *_workqueue_loop(void *thread_args)
 
   struct WorkQueue *queue = (struct WorkQueue *)thread_args;
 
+  threadlock_lock(queue->lock);
+
   while (!queue->released)
   {
-    threadlock_lock(queue->lock);
-
     if (queue->backlog_size)
     {
       void (*fn)(void *) = queue->fn_queue[queue->current_index];
@@ -253,23 +327,39 @@ static void *_workqueue_loop(void *thread_args)
       queue->backlog_size--;
 
       queue->busy = true;
+
+      // run the function without holding the lock so other
+      // threads (and the function itself) can push, drain and
+      // query the queue while it is running
+      threadlock_unlock(queue->lock);
       fn(args);
-      // cppcheck-suppress redundantAssignment
+      threadlock_lock(queue->lock);
+
       queue->busy = false;
+
+      if (!queue->backlog_size)
+      {
+        // wake up a drain caller waiting for the queue to empty
+        threadlock_signal(queue->lock, false /* lock */);
+      }
     }
     else
     {
       threadlock_wait(queue->lock, false /* lock */);
-    }
 
-    if (!queue->backlog_size)
-    {
-      threadlock_signal(queue->lock, false /* lock */);
+      if (!queue->released && !queue->backlog_size && !queue->busy)
+      {
+        // this wakeup may have been meant for a drain caller
+        // waiting for the queue to empty, forward it
+        threadlock_signal(queue->lock, false /* lock */);
+      }
     }
-
-    threadlock_unlock(queue->lock);
   }
+
+  // wake up a drain caller waiting on a released queue
+  threadlock_signal(queue->lock, false /* lock */);
+
+  threadlock_unlock(queue->lock);
 
   return(NULL);
 }
-

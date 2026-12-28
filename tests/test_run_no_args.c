@@ -9,7 +9,7 @@ void _run(void *args)
 }
 
 
-void test_impl()
+void test_impl(void)
 {
   struct WorkQueue *queue = workqueue_new();
 
@@ -24,7 +24,7 @@ void test_impl()
 }
 
 
-int main()
+int main(void)
 {
   test_run(test_impl);
 }

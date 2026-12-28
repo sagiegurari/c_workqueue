@@ -11,7 +11,7 @@ struct FnArgs
 void work_fn(void *);
 
 
-int main()
+int main(void)
 {
   printf("Library Examples:\n");
 
@@ -20,12 +20,24 @@ int main()
   // each queue owns its own background thread and its possible to create many queues in parallel.
   struct WorkQueue *queue = workqueue_new();
 
+  if (queue == NULL)
+  {
+    printf("Failed to create work queue\n");
+    return(1);
+  }
+
   printf("Queue Size: %zu Backlog Size: %zu\n", workqueue_get_queue_size(queue), workqueue_get_backlog_size(queue));
 
   for (size_t index = 0; index < 20; index++)
   {
     struct FnArgs *args = malloc(sizeof(struct FnArgs));
-    args->counter = index;
+
+    if (args == NULL)
+    {
+      printf("Failed to allocate work function args\n");
+      continue;
+    }
+    args->counter = (int)index;
 
     if (!workqueue_push(queue, work_fn, args))
     {

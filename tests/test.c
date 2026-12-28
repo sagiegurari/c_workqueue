@@ -12,7 +12,7 @@ void test_run(void (*fn)(void))
 }
 
 
-void test_fail()
+void test_fail(void)
 {
   printf(" Error\n");
   exit(1);
@@ -54,7 +54,7 @@ void assert_num_equal(int value1, int value2)
 
 void assert_string_equal(char *value1, char *value2)
 {
-  if (strcmp(value1, value2) != 0)
+  if (value1 == NULL || value2 == NULL || strcmp(value1, value2) != 0)
   {
     printf("Assert Failed, value: %s not equals to value: %s", value1, value2);
     test_fail();
