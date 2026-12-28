@@ -1,5 +1,14 @@
 ## CHANGELOG
 
+### v0.2.2 (2026-12-28)
+
+* Require CMake 3.16
+* Update GitHub Actions (checkout v4, CodeQL v3, macos-26-intel runner)
+* Fix void prototypes
+* Fix unchecked malloc failures and invalid custom thread API handling
+* Fix workqueue_drain returning while a function is still running, and do not hold the queue lock while running queued functions (push/backlog/is_busy no longer block or deadlock from within a queued function)
+* Fix data races on queue state flags
+
 ### v0.2.1
 
 * Use threadlock library to increase api stability

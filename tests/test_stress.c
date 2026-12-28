@@ -39,7 +39,7 @@ void fn_args(void *args)
 }
 
 
-void test_impl()
+void test_impl(void)
 {
   struct WorkQueue *queue = workqueue_new_with_options(TEST_QUEUE_SIZE, NULL);
 
@@ -66,7 +66,7 @@ void test_impl()
 }
 
 
-int main()
+int main(void)
 {
   test_run(test_impl);
 }
