@@ -1,8 +1,6 @@
 # workqueue
 
-[![CI](https://github.com/sagiegurari/c_workqueue/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/sagiegurari/c_workqueue/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/sagiegurari/c_workqueue)](https://github.com/sagiegurari/c_workqueue/releases)
-[![license](https://img.shields.io/github/license/sagiegurari/c_workqueue)](https://github.com/sagiegurari/c_workqueue/blob/master/LICENSE)
+[![CI](https://github.com/sagiegurari/c_workqueue/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/sagiegurari/c_workqueue/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/sagiegurari/c_workqueue)](https://github.com/sagiegurari/c_workqueue/releases) [![license](https://img.shields.io/github/license/sagiegurari/c_workqueue)](https://github.com/sagiegurari/c_workqueue/blob/master/LICENSE)
 
 > Threaded work queue for C.
 
